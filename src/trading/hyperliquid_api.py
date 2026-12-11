@@ -130,6 +130,31 @@ class HyperliquidAPI:
                 break
         raise last_err if last_err else RuntimeError("Hyperliquid retry: unknown error")
 
+    def _get_sz_decimals(self, asset, default=8):
+        """Look up szDecimals for a main-dex or HIP-3 asset from cached metadata."""
+        meta = self._meta_cache[0] if hasattr(self, '_meta_cache') and self._meta_cache else None
+        if meta:
+            universe = meta.get("universe", [])
+            asset_info = next((u for u in universe if u.get("name") == asset), None)
+            if asset_info and "szDecimals" in asset_info:
+                return int(asset_info["szDecimals"])
+        if ":" in asset:
+            dex = asset.split(":")[0]
+            dex_data = self._hip3_meta_cache.get(dex) if hasattr(self, '_hip3_meta_cache') else None
+            if dex_data and isinstance(dex_data, list) and len(dex_data) >= 1:
+                universe = dex_data[0].get("universe", [])
+                asset_info = next((u for u in universe if u.get("name") == asset), None)
+                if asset_info and "szDecimals" in asset_info:
+                    return int(asset_info["szDecimals"])
+        info_obj = getattr(self, "info", None)
+        coin_to_asset = getattr(info_obj, "coin_to_asset", None)
+        asset_to_sz = getattr(info_obj, "asset_to_sz_decimals", None)
+        if isinstance(coin_to_asset, dict) and isinstance(asset_to_sz, dict) and asset in coin_to_asset:
+            asset_id = coin_to_asset[asset]
+            if asset_id in asset_to_sz:
+                return int(asset_to_sz[asset_id])
+        return default
+
     def round_size(self, asset, amount):
         """Round order size to the asset precision defined by market metadata.
 
@@ -140,26 +165,18 @@ class HyperliquidAPI:
         Returns:
             The input ``amount`` rounded to the market's ``szDecimals`` precision.
         """
-        # Check main dex cache first
-        meta = self._meta_cache[0] if hasattr(self, '_meta_cache') and self._meta_cache else None
-        if meta:
-            universe = meta.get("universe", [])
-            asset_info = next((u for u in universe if u.get("name") == asset), None)
-            if asset_info:
-                decimals = asset_info.get("szDecimals", 8)
-                return round(amount, decimals)
-        # Check HIP-3 dex cache
-        if ":" in asset:
-            dex = asset.split(":")[0]
-            dex_data = self._hip3_meta_cache.get(dex) if hasattr(self, '_hip3_meta_cache') else None
-            if dex_data and isinstance(dex_data, list) and len(dex_data) >= 1:
-                dex_meta = dex_data[0]  # [meta_dict, asset_ctxs_list]
-                universe = dex_meta.get("universe", [])
-                asset_info = next((u for u in universe if u.get("name") == asset), None)
-                if asset_info:
-                    decimals = asset_info.get("szDecimals", 8)
-                    return round(amount, decimals)
-        return round(amount, 8)
+        return round(amount, self._get_sz_decimals(asset, default=8))
+
+    def round_price(self, asset, price):
+        """Round perp order or trigger price to Hyperliquid tick rules (5 sig figs, 6 - szDecimals decimals, integer exception)."""
+        px = float(price)
+        if px <= 0:
+            return px
+        if px >= 100_000:
+            return float(round(px))
+        sz_decimals = self._get_sz_decimals(asset, default=0)
+        max_decimals = max(0, 6 - sz_decimals)
+        return round(float(f"{px:.5g}"), max_decimals)
 
     async def place_buy_order(self, asset, amount, slippage=0.01):
         """Submit a market buy order with exchange-side rounding and retry logic.
@@ -203,6 +220,7 @@ class HyperliquidAPI:
             Raw SDK response from :meth:`Exchange.order`.
         """
         amount = self.round_size(asset, amount)
+        limit_price = self.round_price(asset, limit_price)
         order_type = {"limit": {"tif": tif}}
         return await self._retry(lambda: self.exchange.order(asset, True, amount, limit_price, order_type))
 
@@ -219,6 +237,7 @@ class HyperliquidAPI:
             Raw SDK response from :meth:`Exchange.order`.
         """
         amount = self.round_size(asset, amount)
+        limit_price = self.round_price(asset, limit_price)
         order_type = {"limit": {"tif": tif}}
         return await self._retry(lambda: self.exchange.order(asset, False, amount, limit_price, order_type))
 
@@ -236,6 +255,7 @@ class HyperliquidAPI:
             Raw SDK response from `Exchange.order`.
         """
         amount = self.round_size(asset, amount)
+        tp_price = self.round_price(asset, tp_price)
         order_type = {"trigger": {"triggerPx": tp_price, "isMarket": True, "tpsl": "tp"}}
         return await self._retry(lambda: self.exchange.order(asset, not is_buy, amount, tp_price, order_type, True))
 
@@ -253,6 +273,7 @@ class HyperliquidAPI:
             Raw SDK response from `Exchange.order`.
         """
         amount = self.round_size(asset, amount)
+        sl_price = self.round_price(asset, sl_price)
         order_type = {"trigger": {"triggerPx": sl_price, "isMarket": True, "tpsl": "sl"}}
         return await self._retry(lambda: self.exchange.order(asset, not is_buy, amount, sl_price, order_type, True))
 

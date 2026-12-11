@@ -132,10 +132,8 @@ class RiskManager:
             return sl_price
         # Auto-set SL at mandatory_sl_pct from entry
         sl_distance = entry_price * (self.mandatory_sl_pct / 100.0)
-        if is_buy:
-            return round(entry_price - sl_distance, 2)
-        else:
-            return round(entry_price + sl_distance, 2)
+        raw_sl = (entry_price - sl_distance) if is_buy else (entry_price + sl_distance)
+        return float(round(raw_sl)) if raw_sl >= 100_000 else float(f"{raw_sl:.5g}")
 
     # ------------------------------------------------------------------
     # Force-close losing positions
@@ -267,7 +265,7 @@ class RiskManager:
         sl_price = trade.get("sl_price")
         enforced_sl = self.enforce_stop_loss(sl_price, entry_price, is_buy)
         if sl_price is None:
-            logging.info("RISK: Auto-setting SL at %.2f (%.1f%% from entry)",
+            logging.info("RISK: Auto-setting SL at %g (%.1f%% from entry)",
                         enforced_sl, self.mandatory_sl_pct)
         trade = {**trade, "sl_price": enforced_sl}
 
